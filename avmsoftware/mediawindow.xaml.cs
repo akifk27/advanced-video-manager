@@ -38,6 +38,7 @@ namespace avmsoftware
         private bool _isPlaylist;
         private bool _isDownloading;
     internal bool HasActiveDownload => _isDownloading;
+        internal bool IsAnalyzing => _isAnalyzing;
         private CancellationTokenSource? _downloadCancellation;
         private TaskCompletionSource<bool>? _resumeDownload;
         private bool _downloadPauseRequested;
@@ -90,6 +91,11 @@ namespace avmsoftware
         public mediawindow()
         {
             InitializeComponent();
+            UrlBox.TextChanged += (_, _) =>
+            {
+                if (_isAnalyzing) _analysisCancellation?.Cancel();
+                if (VideoPreview.Visibility == Visibility.Visible) ResetPreview();
+            };
 
             PlaylistList.ItemsSource = _videos;
             HistoryList.ItemsSource = _visibleHistory;
@@ -112,7 +118,7 @@ namespace avmsoftware
             }
             else
             {
-                StatusText.Text = "Panoda metin bulunamadı.";
+                StatusText.Text = AvmLanguage.Text("Panoda metin bulunamadı.", "The clipboard contains no text.");
             }
         }
 
@@ -123,10 +129,33 @@ namespace avmsoftware
             _analysisCancellation?.Cancel();
             _sizeCancellation?.Cancel();
 
+            recentAnalysis = null;
             UrlBox.Clear();
             ResetPreview();
-            StatusText.Text = "Bağlantı girerek başlayın.";
+            StatusText.Text = AvmLanguage.Text("Bağlantı girerek başlayın.", "Enter a link to get started.");
             UrlBox.Focus();
+        }
+
+        // Single-entry, in-memory cache for repeated analysis. Downloads always resolve fresh URLs.
+        private (string Url, string Json, long At)? recentAnalysis;
+
+        private void ShowEarlyThumbnail(Uri uri)
+        {
+            if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort) return;
+            string? id = uri.Host switch
+            {
+                "youtu.be" => uri.AbsolutePath.Trim('/'),
+                "youtube.com" or "www.youtube.com" or "m.youtube.com" or "music.youtube.com" =>
+                    uri.AbsolutePath == "/watch"
+                        ? Regex.Match(uri.Query, @"[?&]v=([^&]+)").Groups[1].Value
+                        : Regex.Match(uri.AbsolutePath, @"^/(?:shorts|live|embed)/([^/]+)").Groups[1].Value,
+                _ => null
+            };
+            if (id == null || !Regex.IsMatch(id, @"^[a-zA-Z0-9_-]{11}$")) return;
+            SetThumbnail($"https://i.ytimg.com/vi/{id}/mqdefault.jpg");
+            VideoTitle.Text = StatusText.Text;
+            EmptyPreview.Visibility = Visibility.Collapsed;
+            VideoPreview.Visibility = Visibility.Visible;
         }
 
         // BAĞLANTIYI ANALİZ ET
@@ -141,7 +170,7 @@ namespace avmsoftware
                 (uri.Scheme != Uri.UriSchemeHttp &&
                  uri.Scheme != Uri.UriSchemeHttps))
             {
-                StatusText.Text = "Geçerli bir bağlantı girin.";
+                StatusText.Text = AvmLanguage.Text("Geçerli bir bağlantı girin.", "Enter a valid link.");
                 return;
             }
 
@@ -152,7 +181,7 @@ namespace avmsoftware
             AnalyzeButton.IsEnabled = false;
             PasteButton.IsEnabled = false;
 
-            StatusText.Text = "Bağlantı analiz ediliyor...";
+            StatusText.Text = AvmLanguage.Text("Bağlantı analiz ediliyor...", "Analyzing link…");
 
             ResetPreview();
 
@@ -162,10 +191,14 @@ namespace avmsoftware
                 // Normal videolarda tam metadata sorgusu korunur.
                 bool likelyPlaylist = url.Contains("list=", StringComparison.OrdinalIgnoreCase)
                     || url.Contains("/playlist", StringComparison.OrdinalIgnoreCase);
-                string json = await RunYtDlpAsync(url, cancellationToken, likelyPlaylist, likelyPlaylist);
+                if (!likelyPlaylist) ShowEarlyThumbnail(uri);
+                string json = recentAnalysis is { } cached && cached.Url == url && Environment.TickCount64 - cached.At < 60000
+                    ? cached.Json
+                    : await RunYtDlpAsync(url, cancellationToken, firstOnly: likelyPlaylist);
                 cancellationToken.ThrowIfCancellationRequested();
 
-                using JsonDocument document = JsonDocument.Parse(json);
+                using JsonDocument document = await Task.Run(() => JsonDocument.Parse(json), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
 
                 JsonElement root = document.RootElement;
 
@@ -176,21 +209,22 @@ namespace avmsoftware
                     author = GetString(root, "channel");
 
                 VideoTitle.Text = string.IsNullOrWhiteSpace(title)
-                    ? "Başlık bulunamadı"
+                    ? AvmLanguage.Text("Başlık bulunamadı", "Title unavailable")
                     : title;
 
                 VideoAuthor.Text = string.IsNullOrWhiteSpace(author)
                     ? ""
-                    : "Kanal: " + author;
+                    : AvmLanguage.Text("Kanal: ", "Channel: ") + author;
 
                 string thumbnail = GetThumbnail(root);
 
-                SetThumbnail(thumbnail);
+                if (!string.IsNullOrWhiteSpace(thumbnail)) SetThumbnail(thumbnail);
 
                 bool isPlaylist =
                     root.TryGetProperty("entries", out JsonElement entries) &&
                     entries.ValueKind == JsonValueKind.Array;
 
+                recentAnalysis = !isPlaylist && json.Length <= 4000000 ? (url, json, Environment.TickCount64) : null;
                 _isPlaylist = isPlaylist;
                 _singleDuration = GetNumber(root, "duration");
                 _singleSize = GetNumber(root, "filesize");
@@ -206,39 +240,39 @@ namespace avmsoftware
                     if (playlistCount <= 0) playlistCount = _videos.Count;
 
                     VideoDuration.Text =
-                        "Video sayısı: " + playlistCount;
+                        AvmLanguage.Text("Video sayısı: ", "Videos: ") + playlistCount;
 
                     VideoResolution.Text =
-                        "Oynatma listesi";
+                        AvmLanguage.Text("Oynatma listesi", "Playlist");
 
                     VideoSize.Text =
-                        "Boyut indirme formatına göre hesaplanacak.";
+                        AvmLanguage.Text("Boyut indirme formatına göre hesaplanacak.", "Size depends on the download format.");
 
                     PlaylistPanel.Visibility = Visibility.Visible;
 
-                    StatusText.Text = "Liste bulundu. Videolar getiriliyor...";
+                    StatusText.Text = AvmLanguage.Text("Liste bulundu. Videolar getiriliyor...", "Loading playlist videos…");
                 }
                 else
                 {
                     double duration = GetNumber(root, "duration");
 
                     VideoDuration.Text =
-                        "Süre: " + FormatDuration(duration);
+                        AvmLanguage.Text("Süre: ", "Duration: ") + FormatDuration(duration);
 
                     int width = (int)GetNumber(root, "width");
                     int height = (int)GetNumber(root, "height");
 
                     VideoResolution.Text =
                         width > 0 && height > 0
-                        ? "Çözünürlük: " + width + "x" + height
-                        : "Çözünürlük: Bilinmiyor";
+                        ? AvmLanguage.Text("Çözünürlük: ", "Resolution: ") + width + "x" + height
+                        : AvmLanguage.Text("Çözünürlük: Bilinmiyor", "Resolution unknown");
 
-                    VideoSize.Text = "Seçilen kalite: boyut özette gösterilir.";
+                    VideoSize.Text = AvmLanguage.Text("Seçilen kalite: boyut özette gösterilir.", "See the summary for the selected quality and size.");
 
                     PlaylistPanel.Visibility = Visibility.Collapsed;
 
                     StatusText.Text =
-                        "Video başarıyla analiz edildi.";
+                        AvmLanguage.Text("Video başarıyla analiz edildi.", "Video ready.");
                 }
 
                 EmptyPreview.Visibility = Visibility.Collapsed;
@@ -252,24 +286,25 @@ namespace avmsoftware
             }
             catch (OperationCanceledException)
             {
-                // Temizleme butonuna basıldığında eski analiz sonucu gösterilmez.
+                ResetPreview();
+                StatusText.Text = AvmLanguage.Text("Bağlantı girerek başlayın.", "Enter a link to get started.");
             }
             catch (Exception ex)
             {
                 ResetPreview();
 
-                StatusText.Text = "Analiz başarısız.";
+                StatusText.Text = AvmLanguage.Text("Analiz başarısız.", "Analysis failed.");
 
                 MessageBox.Show(
                     ex.Message,
-                    "AVM - Analiz Hatası",
+                    AvmLanguage.Text("AVM - Analiz Hatası", "AVM - Analysis error"),
                     MessageBoxButton.OK,
                     MessageBoxImage.Warning);
             }
             finally
             {
                 _isAnalyzing = false;
-                if (VideoPreview.Visibility == Visibility.Visible)
+                if (VideoPreview.Visibility == Visibility.Visible && !cancellationToken.IsCancellationRequested)
                     _ = RefreshVerifiedSizeAsync();
                 _analysisCancellation?.Dispose();
                 _analysisCancellation = null;
@@ -284,7 +319,7 @@ namespace avmsoftware
         {
             try
             {
-                string json = await RunYtDlpAsync(url, token, flatPlaylist: true);
+                string json = await RunYtDlpAsync(url, token);
                 token.ThrowIfCancellationRequested();
                 if (UrlBox.Text.Trim() != url || !_isPlaylist) return;
                 using var document = JsonDocument.Parse(json);
@@ -293,35 +328,33 @@ namespace avmsoftware
                 LoadPlaylist(entries);
                 int count = (int)GetNumber(root, "playlist_count");
                 if (count <= 0) count = _videos.Count;
-                VideoDuration.Text = "Video sayısı: " + count;
+                VideoDuration.Text = AvmLanguage.Text("Video sayısı: ", "Videos: ") + count;
                 string title = GetString(root, "title");
                 if (!string.IsNullOrWhiteSpace(title)) VideoTitle.Text = title;
-                StatusText.Text = $"Liste hazır: {_videos.Count} video.";
+                StatusText.Text = AvmLanguage.Text($"Liste hazır: {_videos.Count} video.", $"Playlist ready ({_videos.Count}).");
                 UpdateDownloadSummary();
             }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
                 if (UrlBox.Text.Trim() == url)
-                    StatusText.Text = "Liste ayrıntıları alınamadı: " + ex.Message;
+                    StatusText.Text = AvmLanguage.Text("Liste ayrıntıları alınamadı: ", "Could not load playlist details: ") + ex.Message;
             }
         }
 
         // YT-DLP ÇALIŞTIR
-        private async Task<string> RunYtDlpAsync(string url, CancellationToken cancellationToken, bool flatPlaylist = false, bool firstOnly = false)
+        private async Task<string> RunYtDlpAsync(string url, CancellationToken cancellationToken, bool firstOnly = false)
         {
             string basePath = FindToolsDirectory();
 
-            string ytDlpPath = Path.Combine(
-                basePath, "yt-dlp.exe");
+            string ytDlpPath = ToolUpdates.Resolve(basePath, "yt-dlp.exe");
 
             if (!File.Exists(ytDlpPath))
             {
                 ytDlpPath = "yt-dlp";
             }
 
-            string denoPath = Path.Combine(
-                basePath, "deno.exe");
+            string denoPath = ToolUpdates.Resolve(basePath, "deno.exe");
 
             var startInfo = new ProcessStartInfo
             {
@@ -334,9 +367,15 @@ namespace avmsoftware
                 StandardErrorEncoding = Encoding.UTF8
             };
 
+            string ffmpeg = ToolUpdates.Resolve(basePath, "ffmpeg.exe");
+            if (File.Exists(ffmpeg))
+            {
+                startInfo.ArgumentList.Add("--ffmpeg-location");
+                startInfo.ArgumentList.Add(Path.GetDirectoryName(ffmpeg)!);
+            }
             startInfo.ArgumentList.Add("--dump-single-json");
             startInfo.ArgumentList.Add("--skip-download");
-            if (flatPlaylist) startInfo.ArgumentList.Add("--flat-playlist");
+            startInfo.ArgumentList.Add("--flat-playlist");
             if (firstOnly) { startInfo.ArgumentList.Add("--playlist-end"); startInfo.ArgumentList.Add("1"); }
             // Tek videoda tam metadata; listede öğelerin çoğu yine kısmi veri döndürebilir.
             startInfo.ArgumentList.Add("--yes-playlist");
@@ -355,7 +394,7 @@ namespace avmsoftware
             process.StartInfo = startInfo;
 
             if (!process.Start())
-                throw new Exception("yt-dlp başlatılamadı.");
+                throw new Exception(AvmLanguage.Text("yt-dlp başlatılamadı.", "Could not start yt-dlp."));
 
             Task<string> outputTask =
                 process.StandardOutput.ReadToEndAsync();
@@ -388,14 +427,14 @@ namespace avmsoftware
             {
                 throw new Exception(
                     string.IsNullOrWhiteSpace(error)
-                    ? "yt-dlp işlemi başarısız oldu."
+                    ? AvmLanguage.Text("yt-dlp işlemi başarısız oldu.", "yt-dlp failed.")
                     : error);
             }
 
             if (string.IsNullOrWhiteSpace(output))
             {
                 throw new Exception(
-                    "yt-dlp boş analiz sonucu döndürdü.");
+                    AvmLanguage.Text("yt-dlp boş analiz sonucu döndürdü.", "yt-dlp returned no results."));
             }
 
             return output;
@@ -421,7 +460,7 @@ namespace avmsoftware
                 string title = GetString(item, "title");
 
                 if (string.IsNullOrWhiteSpace(title))
-                    title = "Başlıksız video";
+                    title = AvmLanguage.Text("Başlıksız video", "Untitled video");
 
                 double duration = GetNumber(item, "duration");
 
@@ -496,18 +535,18 @@ namespace avmsoftware
                        .Sum(v => v.Duration);
 
             SelectedCountText.Text =
-                $"Seçili: {selectedCount} / {_videos.Count}";
+                AvmLanguage.Text("Seçili: ", "Selected: ") + $"{selectedCount} / {_videos.Count}";
 
             PlaylistSummary.Text =
-                "Toplam süre: " + FormatDuration(totalDuration);
+                AvmLanguage.Text("Toplam süre: ", "Total duration: ") + FormatDuration(totalDuration);
 
             // Format/bitrate seçilmeden güvenilir boyut tahmini yapılamaz.
             double knownSize = _videos.Where(v => v.IsSelected && _playlistSizes.ContainsKey(v.Index))
                                       .Sum(v => _playlistSizes[v.Index]);
             bool allKnown = _videos.Where(v => v.IsSelected).All(v => _playlistSizes.ContainsKey(v.Index));
-            PlaylistSizeSummary.Text = selectedCount == 0 ? "Toplam boyut: 0 B"
-                : allKnown ? "Toplam boyut: " + (_playlistExact.Values.All(v => v) ? "" : "≈ ") + FormatBytes(knownSize)
-                : _playlistSizes.Count == 0 ? "Toplam boyut: Seçimi doğrulayın" : $"Boyut hesaplanıyor: {_playlistSizes.Keys.Count(i => _videos.Any(v => v.Index == i && v.IsSelected))}/{selectedCount} · " + (knownSize > 0 ? "şu ana kadar " + FormatBytes(knownSize) : "bekleniyor");
+            PlaylistSizeSummary.Text = selectedCount == 0 ? AvmLanguage.Text("Toplam boyut: 0 B", "Total size: 0 B")
+                : allKnown ? AvmLanguage.Text("Toplam boyut: ", "Total size: ") + (_playlistExact.Values.All(v => v) ? "" : "≈ ") + FormatBytes(knownSize)
+                : _playlistSizes.Count == 0 ? AvmLanguage.Text("Toplam boyut: Seçimi doğrulayın", "Total size: verify selection") : AvmLanguage.Text("Boyut hesaplanıyor: ", "Calculating size: ") + $"{_playlistSizes.Keys.Count(i => _videos.Any(v => v.Index == i && v.IsSelected))}/{selectedCount} · " + (knownSize > 0 ? AvmLanguage.Text("şu ana kadar ", "so far: ") + FormatBytes(knownSize) : AvmLanguage.Text("bekleniyor", "pending"));
             UpdateDownloadSummary();
         }
 
@@ -527,8 +566,8 @@ namespace avmsoftware
             _playlistSelectionVerified = false;
             _availableStreams.Clear();
             _singleSizeIsExact = false;
-            if (BestResolutionItem != null) BestResolutionItem.Content = "En İyi (Otomatik)";
-            if (BestFpsItem != null) BestFpsItem.Content = "En İyi (Otomatik)";
+            if (BestResolutionItem != null) BestResolutionItem.Content = AvmLanguage.Text("En İyi (Otomatik)", "Best (Auto)");
+            if (BestFpsItem != null) BestFpsItem.Content = AvmLanguage.Text("En İyi (Otomatik)", "Best (Auto)");
             _videos.Clear();
 
             VideoTitle.Text = "";
@@ -555,8 +594,8 @@ namespace avmsoftware
             {
                 DownloadSelectedCount.Text = "0";
                 DownloadTotalDuration.Text = "--:--";
-                DownloadTotalSize.Text = "Bilinmiyor";
-                SizeNote.Text = "Bağlantı analiz edildiğinde bilgiler gösterilir.";
+                DownloadTotalSize.Text = AvmLanguage.Text("Bilinmiyor", "Unknown");
+                SizeNote.Text = AvmLanguage.Text("Bağlantı analiz edildiğinde bilgiler gösterilir.", "Details appear after analysis.");
                 return;
             }
             if (_isPlaylist)
@@ -570,16 +609,16 @@ namespace avmsoftware
                 int done = selected.Count(v => _playlistSizes.ContainsKey(v.Index));
                 DownloadTotalSize.Text = selected.Count == 0 ? "0 B" : allKnown
                     ? (_playlistExact.Values.All(v => v) ? "" : "≈ ") + FormatBytes(known)
-                    : _playlistSizes.Count == 0 ? "Doğrulanmadı" : $"Hesaplanıyor ({done}/{selected.Count})";
-                SizeNote.Text = selected.Count == 0 ? "Boyut için video seçin."
-                    : allKnown ? "Seçilen biçim ve kaliteye göre akış boyutu / dönüştürme tahmini."
-                    : _playlistSizes.Count == 0 ? "Boyut için Seçimi Doğrula butonuna basın." : (known > 0 ? "Şu ana kadar: " + FormatBytes(known) + ". " : "") + "Videolar sırayla kontrol ediliyor.";
+                    : _playlistSizes.Count == 0 ? AvmLanguage.Text("Doğrulanmadı", "Unverified") : AvmLanguage.Text("Hesaplanıyor (", "Calculating (") + $"{done}/{selected.Count})";
+                SizeNote.Text = selected.Count == 0 ? AvmLanguage.Text("Boyut için video seçin.", "Select a video to see its size.")
+                    : allKnown ? AvmLanguage.Text("Seçilen biçim ve kaliteye göre akış boyutu / dönüştürme tahmini.", "Stream size or estimate for the selected quality and format.")
+                    : _playlistSizes.Count == 0 ? AvmLanguage.Text("Boyut için Seçimi Doğrula butonuna basın.", "Click Verify selection to check the size.") : (known > 0 ? AvmLanguage.Text("Şu ana kadar: ", "So far: ") + FormatBytes(known) + ". " : "") + AvmLanguage.Text("Videolar sırayla kontrol ediliyor.", "Checking videos in order.");
                 return;
             }
             DownloadSelectedCount.Text = "1";
             DownloadTotalDuration.Text = FormatDuration(_singleDuration);
             bool verified = _verifiedKey == GetSizeQueryKey();
-            double size = verified ? _verifiedSize : 0;
+            double size = verified ? _verifiedSize : CalculateSelectedSize().Size;
             bool exact = verified && _verifiedExact;
             bool audioOnly = AudioOnlyMode?.IsChecked == true;
             string audioFormat = ((FormatCombo?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "").ToLowerInvariant();
@@ -596,19 +635,19 @@ namespace avmsoftware
                     estimatedOutput = _singleDuration * GetAudioBitrate() * 1000 / 8.0;
             }
             DownloadTotalSize.Text = transcoded
-                ? estimatedOutput > 0 ? "≈ " + FormatBytes(estimatedOutput) : "Bilinmiyor"
-                : size > 0 ? (exact ? "" : "≈ ") + FormatBytes(size) : "Bilinmiyor";
+                ? estimatedOutput > 0 ? "≈ " + FormatBytes(estimatedOutput) : AvmLanguage.Text("Bilinmiyor", "Unknown")
+                : size > 0 ? (exact ? "" : "≈ ") + FormatBytes(size) : AvmLanguage.Text("Bilinmiyor", "Unknown");
             SizeNote.Text = transcoded
-                ? estimatedOutput > 0 ? "Dönüştürme sonrası tahmini çıktı boyutu; kesin değer işlem bitince belli olur."
-                    : "Dönüştürme sonrası kesin boyut indirmeden önce bilinemez."
-                : !verified ? "Seçilen akışların boyutu kontrol ediliyor..."
-                : size <= 0 ? "Seçilen akışların boyutu kaynakta bulunamadı."
-                : exact ? "Kaynağın bildirdiği video ve ses akışlarının gerçek boyutu."
-                : "Kaynağın bildirdiği yaklaşık akış boyutu (çıktı değişebilir).";
+                ? estimatedOutput > 0 ? AvmLanguage.Text("Dönüştürme sonrası tahmini çıktı boyutu; kesin değer işlem bitince belli olur.", "Estimated size after conversion. Final size may vary.")
+                    : AvmLanguage.Text("Dönüştürme sonrası kesin boyut indirmeden önce bilinemez.", "Final size is unknown until conversion finishes.")
+                : !verified ? AvmLanguage.Text("Seçilen akışların boyutu kontrol ediliyor...", "Checking stream sizes…")
+                : size <= 0 ? AvmLanguage.Text("Seçilen akışların boyutu kaynakta bulunamadı.", "Source did not provide stream sizes.")
+                : exact ? AvmLanguage.Text("Kaynağın bildirdiği video ve ses akışlarının gerçek boyutu.", "Video and audio stream sizes reported by the source.")
+                : AvmLanguage.Text("Kaynağın bildirdiği yaklaşık akış boyutu (çıktı değişebilir).", "Approximate stream size. Final size may vary.");
             VideoSize.Text = transcoded
-                ? (estimatedOutput > 0 ? "Tahmini çıktı: " + FormatBytes(estimatedOutput) : "Çıktı boyutu bilinmiyor.")
-                : size > 0 ? (exact ? "Akış boyutu: " : "Tahmini akış boyutu: ") + FormatBytes(size)
-                : "Dosya boyutu bilinmiyor.";
+                ? (estimatedOutput > 0 ? AvmLanguage.Text("Tahmini çıktı: ", "Estimated output: ") + FormatBytes(estimatedOutput) : AvmLanguage.Text("Çıktı boyutu bilinmiyor.", "Output size unknown."))
+                : size > 0 ? (exact ? AvmLanguage.Text("Akış boyutu: ", "Stream size: ") : AvmLanguage.Text("Tahmini akış boyutu: ", "Estimated stream size: ")) + FormatBytes(size)
+                : AvmLanguage.Text("Dosya boyutu bilinmiyor.", "File size unknown.");
         }
 
         private void DownloadMode_Changed(object sender, RoutedEventArgs e)
@@ -728,8 +767,8 @@ namespace avmsoftware
             var fpsValues = _availableStreams.Where(s => s.Video && s.Fps > 0)
                 .Select(s => s.Fps).Distinct().OrderByDescending(f => f).ToList();
             // Playlist kökünde kalite bilgisi bulunmuyorsa hiçbir 4K/120 FPS varsayımı yapılmaz.
-            BestResolutionItem.Content = heights.Count > 0 ? $"En İyi ({heights[0]}p)" : "En İyi (Otomatik)";
-            BestFpsItem.Content = fpsValues.Count > 0 ? $"En İyi ({fpsValues[0]:0.##} FPS)" : "En İyi (Otomatik)";
+            BestResolutionItem.Content = heights.Count > 0 ? AvmLanguage.Text("En İyi (", "Best (") + $"{heights[0]}p)" : AvmLanguage.Text("En İyi (Otomatik)", "Best (Auto)");
+            BestFpsItem.Content = fpsValues.Count > 0 ? AvmLanguage.Text("En İyi (", "Best (") + $"{fpsValues[0]:0.##} FPS)" : AvmLanguage.Text("En İyi (Otomatik)", "Best (Auto)");
             ResolutionCombo.Items.Add(BestResolutionItem);
             FpsCombo.Items.Add(BestFpsItem);
             foreach (int h in heights)
@@ -797,6 +836,9 @@ namespace avmsoftware
         // sırasında ise uygulama bin/Debug/net... altında başlar.
         private static string FindToolsDirectory()
         {
+            string packaged = Path.Combine(AppContext.BaseDirectory, "Tools");
+            if (MediaTools.HasTools(packaged))
+                return packaged;
             if (MediaTools.ExternalFolder is { } external && MediaTools.HasTools(external))
                 return external;
             var dir = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
@@ -840,7 +882,7 @@ namespace avmsoftware
             if (VerifyPlaylistSelectionButton != null)
             {
                 VerifyPlaylistSelectionButton.IsEnabled = true;
-                VerifyPlaylistSelectionButton.Content = "✓ Seçimi Doğrula";
+                VerifyPlaylistSelectionButton.Content = AvmLanguage.Text("✓ Seçimi Doğrula", "✓ Verify selection");
             }
             UpdateSelectionSummary();
         }
@@ -867,7 +909,7 @@ namespace avmsoftware
             if (VerifyPlaylistSelectionButton != null)
             {
                 VerifyPlaylistSelectionButton.IsEnabled = false;
-                VerifyPlaylistSelectionButton.Content = "Hesaplanıyor...";
+                VerifyPlaylistSelectionButton.Content = AvmLanguage.Text("Hesaplanıyor...", "Calculating…");
             }
             bool audio = AudioOnlyMode?.IsChecked == true;
             string format = ((FormatCombo?.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "mp4").ToLowerInvariant();
@@ -934,7 +976,7 @@ namespace avmsoftware
                     if (VerifyPlaylistSelectionButton != null)
                     {
                         VerifyPlaylistSelectionButton.IsEnabled = true;
-                        VerifyPlaylistSelectionButton.Content = "✓ Seçimi Doğrula";
+                        VerifyPlaylistSelectionButton.Content = AvmLanguage.Text("✓ Seçimi Doğrula", "✓ Verify selection");
                     }
                 });
             });
@@ -984,7 +1026,7 @@ namespace avmsoftware
                 _verifiedKey = key;
                 _verifiedSize = 0;
                 UpdateDownloadSummary();
-                SizeNote.Text = "Akış sorgusu başarısız: " + (ex.Message.Length > 140 ? ex.Message[..140] : ex.Message);
+                SizeNote.Text = AvmLanguage.Text("Akış sorgusu başarısız: ", "Stream query failed: ") + (ex.Message.Length > 140 ? ex.Message[..140] : ex.Message);
             }
             finally
             {
@@ -997,7 +1039,7 @@ namespace avmsoftware
             string url, bool audio, string extension, string? height, string? fps, CancellationToken token)
         {
             string tools = FindToolsDirectory();
-            string ytDlp = Path.Combine(tools, "yt-dlp.exe");
+            string ytDlp = ToolUpdates.Resolve(tools, "yt-dlp.exe");
             if (!File.Exists(ytDlp)) ytDlp = "yt-dlp";
             var psi = new ProcessStartInfo(ytDlp)
             {
@@ -1010,13 +1052,15 @@ namespace avmsoftware
             };
             void Add(params string[] args) { foreach (var a in args) psi.ArgumentList.Add(a); }
             Add("--no-playlist", "--simulate", "--dump-single-json", "--no-warnings");
-            string deno = Path.Combine(tools, "deno.exe");
+            string ffmpeg = ToolUpdates.Resolve(tools, "ffmpeg.exe");
+            if (File.Exists(ffmpeg)) Add("--ffmpeg-location", Path.GetDirectoryName(ffmpeg)!);
+            string deno = ToolUpdates.Resolve(tools, "deno.exe");
             if (File.Exists(deno)) Add("--js-runtimes", "deno:" + deno);
             if (audio) Add("-f", "bestaudio/best");
             else Add("-f", BuildDownloadSelector(extension, height, fps));
             Add("--", url);
             using var process = new Process { StartInfo = psi };
-            if (!process.Start()) throw new InvalidOperationException("yt-dlp çalıştırılamadı.");
+            if (!process.Start()) throw new InvalidOperationException(AvmLanguage.Text("yt-dlp çalıştırılamadı.", "Could not run yt-dlp."));
             using var registration = token.Register(() =>
             {
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
@@ -1028,7 +1072,7 @@ namespace avmsoftware
             string stderr = await errorTask;
             token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0)
-                throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr) ? "yt-dlp hata kodu " + process.ExitCode : stderr.Trim());
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(stderr) ? AvmLanguage.Text("yt-dlp hata kodu ", "yt-dlp error code ") + process.ExitCode : stderr.Trim());
             using var doc = JsonDocument.Parse(json);
             JsonElement root = doc.RootElement;
             double total = 0;
@@ -1065,7 +1109,7 @@ namespace avmsoftware
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog
             {
-                Title = "AVM - İndirme klasörünü seçin",
+                Title = AvmLanguage.Text("AVM - İndirme klasörünü seçin", "AVM - Select download folder"),
                 InitialDirectory = Directory.Exists(OutputFolderBox.Text)
                     ? OutputFolderBox.Text : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
             };
@@ -1117,8 +1161,8 @@ namespace avmsoftware
             if (HistoryEmptyText != null)
             {
                 HistoryEmptyText.Text = _historyFilter == "completed"
-                    ? "Henüz tamamlanan indirme yok."
-                    : _historyFilter == "active" ? "Devam eden indirme yok." : "Bu tarihte kayıt yok.";
+                    ? AvmLanguage.Text("Henüz tamamlanan indirme yok.", "No completed downloads yet.")
+                    : _historyFilter == "active" ? AvmLanguage.Text("Devam eden indirme yok.", "No active downloads.") : AvmLanguage.Text("Bu tarihte kayıt yok.", "No entries on this date.");
                 HistoryEmptyText.Visibility = _visibleHistory.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             }
             if (HistoryAllButton != null)
@@ -1139,7 +1183,7 @@ namespace avmsoftware
                 : "Toplam video: ") + count;
             long selectedBytes = _history.Where(e => e.IsSelected).Sum(e => e.Files.Sum(f => f.Bytes));
             int selectedCount = _history.Count(e => e.IsSelected);
-            HistorySizeText.Text = $"Seçili: {selectedCount} kayıt · {FormatBytes(selectedBytes).Replace("Bilinmiyor", "0 B")}";
+            HistorySizeText.Text = AvmLanguage.Text("Seçili: ", "Selected: ") + $"{selectedCount} {AvmLanguage.Text("kayıt", "entries")} · {FormatBytes(selectedBytes).Replace(AvmLanguage.Text("Bilinmiyor", "Unknown"), "0 B")}";
         }
 
         private void HistoryAll_Click(object sender, RoutedEventArgs e) { _historyFilter = "all"; RefreshHistory(); }
@@ -1162,7 +1206,7 @@ namespace avmsoftware
         {
             var chosen = _history.Where(e => e.IsSelected).ToList();
             if (chosen.Count == 0) return;
-            if (MessageBox.Show($"{chosen.Count} kayıt geçmişten silinsin mi? İndirilen dosyalar silinmez.",
+            if (MessageBox.Show(AvmLanguage.Text($"{chosen.Count} kayıt geçmişten silinsin mi? İndirilen dosyalar silinmez.", $"Remove {chosen.Count} entries from history? Downloaded files will be kept."),
                 "AVM", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             foreach (var entry in chosen) _history.Remove(entry);
             HistoryDetailsPanel.Visibility = Visibility.Collapsed;
@@ -1408,27 +1452,27 @@ namespace avmsoftware
         {
             if (_isDownloading) return;
             string url = UrlBox.Text.Trim();
-            if (VideoPreview.Visibility != Visibility.Visible ||
+            if (_isAnalyzing || VideoPreview.Visibility != Visibility.Visible ||
                 !Uri.TryCreate(url, UriKind.Absolute, out Uri? parsedUrl) ||
                 (parsedUrl.Scheme != "https" && parsedUrl.Scheme != "http"))
             {
-                ShowDownloadNotice("Önce geçerli bir bağlantıyı analiz edin.");
+                ShowDownloadNotice(AvmLanguage.Text("Önce geçerli bir bağlantıyı analiz edin.", "Analyze a valid link first."));
                 return;
             }
             int[] selected = _videos.Where(v => v.IsSelected).Select(v => v.Index).ToArray();
             if (_isPlaylist && selected.Length == 0)
             {
-                ShowDownloadNotice("İndirmek için en az bir video seçin.");
+                ShowDownloadNotice(AvmLanguage.Text("İndirmek için en az bir video seçin.", "Select at least one video."));
                 return;
             }
             string folder = OutputFolderBox.Text.Trim();
             if (string.IsNullOrWhiteSpace(folder))
             {
-                ShowDownloadNotice("Bir çıktı klasörü seçin.");
+                ShowDownloadNotice(AvmLanguage.Text("Bir çıktı klasörü seçin.", "Select an output folder."));
                 return;
             }
             try { Directory.CreateDirectory(folder); }
-            catch (Exception ex) { ShowDownloadNotice("Klasör oluşturulamadı: " + ex.Message); return; }
+            catch (Exception ex) { ShowDownloadNotice(AvmLanguage.Text("Klasör oluşturulamadı: ", "Could not create folder: ") + ex.Message); return; }
 
             bool audioOnly = AudioOnlyMode.IsChecked == true;
             string format = ((FormatCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "MP4").ToLowerInvariant();
@@ -1465,12 +1509,12 @@ namespace avmsoftware
             StartDownloadButton.IsEnabled = false;
             DownloadProgressPanel.Visibility = Visibility.Visible;
             PauseDownloadButton.IsEnabled = true;
-            PauseDownloadButton.Content = "⏸  Duraklat";
+            PauseDownloadButton.Content = AvmLanguage.Text("⏸  Duraklat", "⏸  Pause");
             CancelDownloadButton.IsEnabled = true;
-            SetDownloadProgress(0, "İndirme başlatılıyor...");
+            SetDownloadProgress(0, AvmLanguage.Text("İndirme başlatılıyor...", "Starting download…"));
             DownloadNotice.Visibility = Visibility.Collapsed;
             DownloadItemCount.Visibility = _isPlaylist ? Visibility.Visible : Visibility.Collapsed;
-            DownloadItemCount.Text = $"0/{_totalItems} içerik";
+            DownloadItemCount.Text = $"0/{_totalItems} {AvmLanguage.Text("içerik", "items")}";
             try
             {
                 string[] downloadedFiles;
@@ -1490,7 +1534,7 @@ namespace avmsoftware
                                     // Sağ panel: yalnızca mevcut akışın yt-dlp yüzdesi.
                                     // Birleştirme sırasında yüzde yerine aşama bilgisi.
                                     SetDownloadProgress(streamPercent, message);
-                                    DownloadItemCount.Text = $"{_completedItems}/{_totalItems} içerik";
+                                    DownloadItemCount.Text = $"{_completedItems}/{_totalItems} {AvmLanguage.Text("içerik", "items")}";
                                     // Geçmiş: yalnızca tamamen tamamlanmış içeriklerin oranı.
                                     if (_currentDownloadEntry != null)
                                     {
@@ -1509,14 +1553,14 @@ namespace avmsoftware
                         _resumeDownload ??= new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                         historyEntry.Status = "paused";
                         SaveHistory(); RefreshHistory();
-                        DownloadProgressInfo.Text = "Duraklatıldı. Devam Et ile sürdürebilirsiniz.";
+                        DownloadProgressInfo.Text = AvmLanguage.Text("Duraklatıldı. Devam Et ile sürdürebilirsiniz.", "Paused. Click Resume to continue.");
                         await _resumeDownload.Task;
                         _downloadPauseRequested = false;
                         _resumeRequested = false;
                         if (_downloadCancelRequested) throw new OperationCanceledException();
                         historyEntry.Status = "active";
                         SaveHistory(); RefreshHistory();
-                        SetDownloadProgress(_currentProgress, "İndirme devam ediyor...");
+                        SetDownloadProgress(_currentProgress, AvmLanguage.Text("İndirme devam ediyor...", "Downloading…"));
                     }
                     finally
                     {
@@ -1536,8 +1580,8 @@ namespace avmsoftware
                 }).ToList();
                 historyEntry.Status = "completed";
                 historyEntry.ProgressPercent = 100;
-                SetDownloadProgress(100, "İndirme tamamlandı.");
-                DownloadItemCount.Text = $"{historyEntry.Files.Count}/{_totalItems} içerik";
+                SetDownloadProgress(100, AvmLanguage.Text("İndirme tamamlandı.", "Download complete."));
+                DownloadItemCount.Text = $"{historyEntry.Files.Count}/{_totalItems} {AvmLanguage.Text("içerik", "items")}";
                 SaveHistory(); RefreshHistory();
                 DownloadNotice.Visibility = Visibility.Collapsed;
             }
@@ -1552,7 +1596,7 @@ namespace avmsoftware
             {
                 historyEntry.Status = "failed";
                 SaveHistory(); RefreshHistory();
-                ShowDownloadNotice("İndirme kontrolü: " + ex.Message);
+                ShowDownloadNotice(AvmLanguage.Text("İndirme kontrolü: ", "Download check: ") + ex.Message);
             }
             finally
             {
@@ -1577,7 +1621,7 @@ namespace avmsoftware
             {
                 if (_resumeRequested) return;
                 _resumeRequested = true;
-                PauseDownloadButton.Content = "⏸  Duraklat";
+                PauseDownloadButton.Content = AvmLanguage.Text("⏸  Duraklat", "⏸  Pause");
                 PauseDownloadButton.IsEnabled = true;
                 _resumeDownload?.TrySetResult(true);
             }
@@ -1585,9 +1629,9 @@ namespace avmsoftware
             {
                 _downloadPauseRequested = true;
                 _resumeDownload = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                PauseDownloadButton.Content = "▶  Devam Et";
+                PauseDownloadButton.Content = AvmLanguage.Text("▶  Devam Et", "▶  Resume");
                 _downloadCancellation?.Cancel();
-                DownloadProgressInfo.Text = "İndirme duraklatılıyor...";
+                DownloadProgressInfo.Text = AvmLanguage.Text("İndirme duraklatılıyor...", "Pausing download…");
             }
         }
 
@@ -1600,7 +1644,7 @@ namespace avmsoftware
             _resumeDownload?.TrySetResult(true);
             PauseDownloadButton.IsEnabled = false;
             CancelDownloadButton.IsEnabled = false;
-            DownloadProgressInfo.Text = "İndirme iptal ediliyor...";
+            DownloadProgressInfo.Text = AvmLanguage.Text("İndirme iptal ediliyor...", "Cancelling download…");
         }
 
         // Fare tekerleğiyle yumuşak, ivmeli kaydırma. Üç listedeki scrollbar aynı mor temayı kullanır.
@@ -1690,15 +1734,15 @@ namespace avmsoftware
             Action<int, double, string> progressCallback)
         {
             string tools = FindToolsDirectory();
-            string ytDlp = Path.Combine(tools, "yt-dlp.exe");
+            string ytDlp = ToolUpdates.Resolve(tools, "yt-dlp.exe");
             if (!File.Exists(ytDlp)) ytDlp = "yt-dlp";
-            string ffmpeg = Path.Combine(tools, "ffmpeg.exe");
-            string ffprobe = Path.Combine(tools, "ffprobe.exe");
-            string deno = Path.Combine(tools, "deno.exe");
+            string ffmpeg = ToolUpdates.Resolve(tools, "ffmpeg.exe");
+            string ffprobe = ToolUpdates.Resolve(tools, "ffprobe.exe");
+            string deno = ToolUpdates.Resolve(tools, "deno.exe");
             if (!audioOnly && (!File.Exists(ffmpeg) || !File.Exists(ffprobe)))
-                throw new FileNotFoundException("Video araçları çalıştırma klasöründe bulunamadı. Tools dosyalarının derleme çıktısına kopyalandığını kontrol edin.");
+                throw new FileNotFoundException(AvmLanguage.Text("Video araçları çalıştırma klasöründe bulunamadı. Tools dosyalarının derleme çıktısına kopyalandığını kontrol edin.", "Media tools missing. Check the Tools folder in the application directory."));
             if (audioOnly && !File.Exists(ffmpeg))
-                throw new FileNotFoundException("Ses dönüştürme aracı bulunamadı.");
+                throw new FileNotFoundException(AvmLanguage.Text("Ses dönüştürme aracı bulunamadı.", "Audio converter missing."));
 
             string template = "%(title).150B [%(id)s] " + unique + ".%(ext)s";
             var info = new ProcessStartInfo(ytDlp)
@@ -1719,7 +1763,7 @@ namespace avmsoftware
                 Add("--yes-playlist", "--playlist-items", string.Join(",", indices));
             }
             if (File.Exists(deno)) Add("--js-runtimes", "deno:" + deno);
-            Add("--ffmpeg-location", tools);
+            Add("--ffmpeg-location", Path.GetDirectoryName(ffmpeg)!);
             if (audioOnly)
             {
                 Add("-f", "bestaudio/best", "-x", "--audio-format", extension);
@@ -1735,7 +1779,7 @@ namespace avmsoftware
             Add("--", url);
             using var process = new Process { StartInfo = info };
             cancellationToken.ThrowIfCancellationRequested();
-            if (!process.Start()) throw new Exception("İndirme işlemi başlatılamadı.");
+            if (!process.Start()) throw new Exception(AvmLanguage.Text("İndirme işlemi başlatılamadı.", "Could not start download."));
             using var registration = cancellationToken.Register(() =>
             {
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
@@ -1782,7 +1826,7 @@ namespace avmsoftware
                         merging = false;
                     }
                     progressCallback(done, currentStreamPercent,
-                        $"{(indices.Length > 0 ? $"{Math.Min(done + 1, count)}. içerik · " : "")}{(currentStreamPercent >= 99.95 ? "Akış tamamlandı, sonraki aşama bekleniyor..." : "Akış indiriliyor")}");
+                        $"{(indices.Length > 0 ? $"{Math.Min(done + 1, count)}. {AvmLanguage.Text("içerik", "item")} · " : "")}{(currentStreamPercent >= 99.95 ? AvmLanguage.Text("Akış tamamlandı, sonraki aşama bekleniyor...", "Stream complete. Waiting for next step…") : AvmLanguage.Text("Akış indiriliyor", "Downloading stream"))}");
                 }
                 else if (line.Contains("[youtube]", StringComparison.OrdinalIgnoreCase) ||
                          line.Contains("[info]", StringComparison.OrdinalIgnoreCase) ||
@@ -1792,8 +1836,8 @@ namespace avmsoftware
                     double percent;
                     lock (progressLock) { done = finished; percent = currentStreamPercent; }
                     string stage = line.Contains("Destination:", StringComparison.OrdinalIgnoreCase)
-                        ? "Dosya hazırlanıyor / indiriliyor..."
-                        : "Bağlantı ve akışlar hazırlanıyor...";
+                        ? AvmLanguage.Text("Dosya hazırlanıyor / indiriliyor...", "Preparing download…")
+                        : AvmLanguage.Text("Bağlantı ve akışlar hazırlanıyor...", "Preparing streams…");
                     progressCallback(done, percent, stage);
                 }
                 else if (line.Contains("[Merger]", StringComparison.OrdinalIgnoreCase) ||
@@ -1802,7 +1846,7 @@ namespace avmsoftware
                 {
                     int done;
                     lock (progressLock) { done = finished; merging = true; }
-                    progressCallback(done, currentStreamPercent, "Birleştiriliyor / dönüştürülüyor...");
+                    progressCallback(done, currentStreamPercent, AvmLanguage.Text("Birleştiriliyor / dönüştürülüyor...", "Merging or converting…"));
                 }
             }
             async Task ReadStdout()
@@ -1831,7 +1875,7 @@ namespace avmsoftware
                             merging = false;
                             done = finished;
                         }
-                        progressCallback(done, 0, done < count ? "Sonraki içerik hazırlanıyor..." : "İndirme tamamlanıyor...");
+                        progressCallback(done, 0, done < count ? AvmLanguage.Text("Sonraki içerik hazırlanıyor...", "Preparing next item…") : AvmLanguage.Text("İndirme tamamlanıyor...", "Finishing download…"));
                     }
                     else HandleProgressLine(line);
                 }
@@ -1864,7 +1908,7 @@ namespace avmsoftware
                     if (percent <= 0.001)
                     {
                         int seconds = (int)(DateTime.UtcNow - startedAt).TotalSeconds;
-                        progressCallback(done, 0, $"Akış bekleniyor ({seconds} sn). Sorun sürerse AVM günlük dosyasını kontrol edin.");
+                        progressCallback(done, 0, AvmLanguage.Text($"Akış bekleniyor ({seconds} sn). Sorun sürerse AVM günlük dosyasını kontrol edin.", $"Waiting for stream ({seconds}s). Check the AVM log if this continues."));
                     }
                 }
             });
@@ -1883,7 +1927,7 @@ namespace avmsoftware
             heartbeatStop.Cancel();
             try { await heartbeat; } catch (OperationCanceledException) { }
             if (process.ExitCode != 0)
-                throw new Exception("İndirme veya birleştirme başarısız: " + string.Join(" ", errors) + " | Günlük: " + logPath);
+                throw new Exception(AvmLanguage.Text("İndirme veya birleştirme başarısız: ", "Download or merge failed: ") + string.Join(" ", errors) + AvmLanguage.Text(" | Günlük: ", " | Log: ") + logPath);
 
             var files = filePaths.Where(File.Exists).Concat(Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
                     .Where(path => Path.GetFileName(path).Contains(unique, StringComparison.OrdinalIgnoreCase))
@@ -1894,14 +1938,14 @@ namespace avmsoftware
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToArray();
             if (files.Length == 0)
-                throw new Exception("İndirme tamamlandı ancak oluşan dosyanın yolu belirlenemedi.");
+                throw new Exception(AvmLanguage.Text("İndirme tamamlandı ancak oluşan dosyanın yolu belirlenemedi.", "Download finished but the output path could not be found."));
             if (indices.Length > 0 && files.Length < indices.Length)
-                throw new Exception($"Seçilen {indices.Length} içerikten yalnızca {files.Length} dosya bulundu. Eksik içerikler nedeniyle işlem tamamlandı sayılmadı. yt-dlp çıktısını kontrol edin.");
+                throw new Exception(AvmLanguage.Text($"Seçilen {indices.Length} içerikten yalnızca {files.Length} dosya bulundu. Eksik içerikler nedeniyle işlem tamamlandı sayılmadı. yt-dlp çıktısını kontrol edin.", $"Found only {files.Length} files for {indices.Length} selected items. Check the yt-dlp log."));
             foreach (string file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (new FileInfo(file).Length == 0)
-                    throw new Exception("İndirilen dosya boş: " + Path.GetFileName(file));
+                    throw new Exception(AvmLanguage.Text("İndirilen dosya boş: ", "Downloaded file is empty: ") + Path.GetFileName(file));
                 if (!audioOnly) await VerifyAudioInVideoAsync(ffprobe, file);
             }
             return files;
@@ -1920,14 +1964,14 @@ namespace avmsoftware
                 "-show_entries", "stream=codec_type", "-of", "default=noprint_wrappers=1:nokey=1", file })
                 info.ArgumentList.Add(arg);
             using var process = new Process { StartInfo = info };
-            if (!process.Start()) throw new Exception("Ses doğrulaması başlatılamadı.");
+            if (!process.Start()) throw new Exception(AvmLanguage.Text("Ses doğrulaması başlatılamadı.", "Could not start audio verification."));
             Task<string> outputTask = process.StandardOutput.ReadToEndAsync();
             Task<string> errorTask = process.StandardError.ReadToEndAsync();
             await process.WaitForExitAsync();
             string output = await outputTask;
             string error = await errorTask;
             if (process.ExitCode != 0 || !output.Split('\n').Any(x => x.Trim() == "audio"))
-                throw new Exception("Video oluşturuldu ancak ses akışı doğrulanamadı: " +
+                throw new Exception(AvmLanguage.Text("Video oluşturuldu ancak ses akışı doğrulanamadı: ", "Video created but audio verification failed: ") +
                     Path.GetFileName(file) + (string.IsNullOrWhiteSpace(error) ? "" : " — " + error.Trim()));
         }
 
@@ -1972,7 +2016,7 @@ namespace avmsoftware
 
                 bitmap.BeginInit();
                 bitmap.UriSource = new Uri(url);
-                bitmap.CacheOption = BitmapCacheOption.OnLoad;
+                bitmap.CacheOption = BitmapCacheOption.OnDemand;
                 bitmap.EndInit();
 
                 ThumbnailImage.Source = bitmap;
@@ -2083,7 +2127,7 @@ namespace avmsoftware
         private static string FormatBytes(double bytes)
         {
             if (bytes <= 0)
-                return "Bilinmiyor";
+                return AvmLanguage.Text("Bilinmiyor", "Unknown");
 
             string[] units = { "B", "KB", "MB", "GB", "TB" };
 
@@ -2134,15 +2178,15 @@ namespace avmsoftware
         public string DateLabel => CreatedAt.ToString("dd MMM yyyy HH:mm", new CultureInfo("tr-TR"));
         public string StatusLabel => Status switch
         {
-            "completed" => "✓ Tamamlandı",
-            "active" => $"◌ %{ProgressPercent:0} İndiriliyor",
-            "paused" => $"⏸ %{ProgressPercent:0} Duraklatıldı",
-            "cancelled" => "✕ İptal edildi",
-            "interrupted" => "! Yarım kaldı",
-            _ => "! Başarısız"
+            "completed" => AvmLanguage.Text("✓ Tamamlandı", "✓ Completed"),
+            "active" => AvmLanguage.Text($"◌ %{ProgressPercent:0} İndiriliyor", $"◌ {ProgressPercent:0}% Downloading"),
+            "paused" => AvmLanguage.Text($"⏸ %{ProgressPercent:0} Duraklatıldı", $"⏸ {ProgressPercent:0}% Paused"),
+            "cancelled" => AvmLanguage.Text("✕ İptal edildi", "✕ Cancelled"),
+            "interrupted" => AvmLanguage.Text("! Yarım kaldı", "! Interrupted"),
+            _ => AvmLanguage.Text("! Başarısız", "! Failed")
         };
-        public string Description => $"{(IsPlaylist ? "Oynatma listesi · " : "")}{(Files.Count > 0 ? Files.Count : ExpectedCount)} video · " +
-            (Files.Count == 0 ? "Boyut bekleniyor" :
+        public string Description => $"{(IsPlaylist ? AvmLanguage.Text("Oynatma listesi · ", "Playlist · ") : "")}{(Files.Count > 0 ? Files.Count : ExpectedCount)} video · " +
+            (Files.Count == 0 ? AvmLanguage.Text("Boyut bekleniyor", "Size pending") :
             (Files.Sum(f => f.Bytes) / 1048576d).ToString("0.##") + " MB");
     }
 
@@ -2184,5 +2228,3 @@ namespace avmsoftware
             PropertyChanged;
     }
 }
-
-

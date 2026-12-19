@@ -45,7 +45,7 @@
         </LinearGradientBrush>
 
                                                            <!-- Üst menü butonları -->
-        <Style x:Key="NavButtonStyle"  
+        <Style x:Key="NavButtonStyle"
                TargetType="Button">
 
             <Setter Property="Foreground" Value="#F4F2FF"/>
@@ -246,7 +246,7 @@
                             </TransformGroup>
                         </Border.RenderTransform>
 
-                        <TextBlock Text="Beta V1"
+                        <TextBlock Text="V1.0.1"
                                    Foreground="White"
                                    FontSize="12"
                                    FontWeight="SemiBold"/>
@@ -289,7 +289,7 @@
                     <Button Click="ReportBug_Click" Content="{local:Localized Tr='⚑  Hata Bildir', En='⚑  Report a Bug'}"
             Style="{StaticResource NavButtonStyle}"
             FontSize="12"
-            Width="113"
+            MinWidth="113" Padding="10,12"
             RenderTransformOrigin="0.258,0.545"/>
 
                     <Button Content="−"
@@ -627,14 +627,3 @@
                           Visibility="Collapsed"/>
     </Grid>
 </Window>
-
-
-
-
-
-
-
-
-
-
-

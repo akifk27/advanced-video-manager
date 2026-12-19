@@ -1,0 +1,17 @@
+AVM - Optional offline bundle and legacy V0.1.1 media tools (not included in the standard v1.0.1 installer)
+
+FFmpeg and FFprobe: Gyan Essentials, 2026-07-16-git-ceabc9b306, static GPLv3 build.
+Binary archive: https://github.com/GyanD/codexffmpeg/releases/tag/2026-07-16-git-ceabc9b306
+FFmpeg upstream revision: https://github.com/FFmpeg/FFmpeg/commit/ceabc9b306
+Review status: the binaries match the original archive. Complete Corresponding
+Source for the linked libraries and build scripts has not been verified.
+
+yt-dlp 2026.08.19: upstream code is under the Unlicense; the PyInstaller
+Windows executable is GPLv3+. See the bundled notices and GNU GPL text.
+Binary release: https://github.com/yt-dlp/yt-dlp/releases/tag/2026.08.19
+Review status: executable SHA-256 matches upstream. Complete Corresponding
+Source for the bundled executable still needs verification.
+
+Deno 2.9.8: Deno core is MIT. The executable matches the official Windows x64
+archive. Verify all bundled dependency notices before public distribution.
+Binary release: https://github.com/denoland/deno/releases/tag/v2.9.8

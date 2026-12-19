@@ -3,39 +3,43 @@
 Windows video editing, conversion and media downloading. Developed by M.Akif Kızılcık.
 AVM is licensed under GPL-3.0-or-later. See LICENSE and AVM-LICENSE-NOTICE.txt.
 
-## Install and configure
+## Windows setup
 
-Download AVM-Setup-x64.exe from the matching GitHub Release. Setup includes the x64
-.NET Desktop Runtime and offers Turkish and English. Choose an installation folder
-and accept the application terms on first launch.
+Download [AVM-Setup-x64.exe](https://github.com/akifk27/advanced-video-manager/releases/latest/download/AVM-Setup-x64.exe)
+for Windows x64. The installer includes the .NET Desktop Runtime. Installation
+works offline. On a fresh installation, connect to the internet and select
+**Check for Updates** (or **Updates available**) → **Update media tools**
+before downloading or editing media. Existing media tools are preserved.
 
-For media features, obtain the tools from their publishers:
+At startup AVM also checks GitHub Releases for yt-dlp/yt-dlp, denoland/deno
+and GyanD/codexffmpeg (Windows x64 Essentials). Choose **Check for Updates**
+and **Update media tools** to download available tools without reinstalling AVM.
+AVM checks the size and GitHub SHA-256 digest, then tests each executable's
+version before switching to it. FFmpeg and FFprobe switch together.
+Updated tools live under %LOCALAPPDATA%\AVM\ToolUpdates and take priority
+over previously installed tools. The original files remain in place.
 
-- FFmpeg and FFprobe: https://ffmpeg.org/download.html
-- yt-dlp: https://github.com/yt-dlp/yt-dlp/releases
-- Deno: https://github.com/denoland/deno/releases
+## Updating from V0.1 or V0.1.1
 
-Place ffmpeg.exe, ffprobe.exe, yt-dlp.exe and deno.exe together in a folder you
-control. In AVM, open Home > Media Tools Folder and select that folder.
-When downloading or importing media, use content you have permission to use.
+Save any edits and finish downloads. Click the update button on the home page
+and confirm the restart. If using a portable copy, run the installer manually.
+The v1.0.1 tag and AVM-Setup-x64.exe filename support both legacy updaters.
+V0.1 shipped with internal version 1.0.0. No manual uninstall is required.
 
 ## Build
 
-On Windows with the .NET 10 SDK, run dotnet build avm.slnx.
-With Inno Setup 6 installed, run:
+Use the .NET 10 SDK and Inno Setup 6 on Windows.
 
-    powershell -File installer/build.ps1 -Version 1.0.0
+    powershell -File installer/build.ps1 -Version 1.0.1
 
-Pass -Compiler with the full path to ISCC.exe when needed. The build creates
-dist/AVM-Setup-x64.exe. The installer does not redistribute media tool executables.
+Use -Compiler to specify the local ISCC.exe path if needed. The standard build
+excludes third-party media executables. Use -BundleTools only for a separate
+offline build with the four executables in avmsoftware/Tools after checking
+distribution rights and corresponding source requirements.
 
-## Release
+## Distribution
 
-Tag the commit used for the build (for example, v1.0.0). Attach AVM-Setup-x64.exe
-to the release and offer the corresponding AVM source next to it. Keep the
-installer filename unchanged for the in-app update check. Update checks use the
-latest stable release, validate the installer asset size and SHA-256 digest, and
-require user approval before installation.
-
-Before publishing, test a clean Turkish and English installation and an upgrade
-from an older build. Some dynamic AVM messages are still in Turkish.
+See avmsoftware/THIRD_PARTY_LICENSES for license texts, tool versions and
+verification status. Publish the exact AVM source with the installer. Verify and
+provide complete corresponding source for any redistributed GPL executables, and
+complete the dependency notices, before public redistribution.

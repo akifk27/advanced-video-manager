@@ -127,25 +127,25 @@ namespace avmsoftware
                     title = AvmLanguage.Text("Gizlilik ve Veri Kullanımı", "Privacy and Data Use");
                     body = AvmLanguage.Text(
                         "Video düzenleme ve dönüştürme işlemleri cihazınızda yapılır. İndirme geçmişi ve kullanım koşulları onayı cihazınızda saklanır.\n\n" +
-                        "AVM açılışta internet üzerinden GitHub Releases ile güncellemeleri kontrol eder. Güncellemeyi onayladığınızda kurulum dosyası GitHub üzerinden indirilir. Bu istekler medya dosyalarınızı, indirme geçmişinizi, ayarlarınızı veya onay kaydınızı AVM geliştiricisine ya da GitHub’a göndermez. GitHub, bağlantıyı sağlamak için IP adresi gibi ağ bilgilerini alabilir.\n\n" +
+                        "AVM açılışta GitHub üzerinden uygulama, yt-dlp, Deno ve FFmpeg/FFprobe güncellemelerini denetler. Onayladığınız medya araçları ilgili GitHub yayınlarından indirilir. Güncellemeyi onayladığınızda kurulum dosyası GitHub üzerinden indirilir. Bu istekler medya dosyalarınızı, indirme geçmişinizi, ayarlarınızı veya onay kaydınızı AVM geliştiricisine ya da GitHub’a göndermez. GitHub, bağlantıyı sağlamak için IP adresi gibi ağ bilgilerini alabilir.\n\n" +
                         "Medya İndir, seçtiğiniz bağlantıyı işlemek için ilgili internet hizmetlerine bağlanır. AVM kurulum sayısı veya kullanım istatistiği göndermez.",
                         "Video editing and conversion run on your device. Download history and acceptance of the terms are stored locally.\n\n" +
-                        "AVM checks GitHub Releases over the internet at startup. If you approve an update, the installer is downloaded from GitHub. These requests do not send your media files, download history, settings, or acceptance record to the AVM developer or GitHub. GitHub may receive connection information such as your IP address.\n\n" +
+                        "At startup AVM checks GitHub for AVM, yt-dlp, Deno and FFmpeg/FFprobe updates. Approved tool updates are downloaded from their respective GitHub releases. If you approve an update, the installer is downloaded from GitHub. These requests do not send your media files, download history, settings, or acceptance record to the AVM developer or GitHub. GitHub may receive connection information such as your IP address.\n\n" +
                         "Download Media connects to relevant online services to process the link you select. AVM does not send installation counts or usage statistics.");
 
                     break;
                 case "license":
-                    title = "AVM Lisansı";
+                    title = AvmLanguage.Text("AVM Lisansı", "AVM License");
                     string? license = new[] { "LICENSE", "LICENSE.txt" }
                         .Select(name => Path.Combine(AppContext.BaseDirectory, name)).FirstOrDefault(File.Exists);
-                    body = license == null ? "Bu sürümün AVM lisans metni kurulum paketine eklenmemiş." : ReadLegalFile(license);
+                    body = license == null ? AvmLanguage.Text("Bu sürümün AVM lisans metni kurulum paketine eklenmemiş.", "The AVM license is missing from this installation.") : ReadLegalFile(license);
                     string notice = Path.Combine(AppContext.BaseDirectory, "AVM-LICENSE-NOTICE.txt");
                     if (File.Exists(notice))
                         body = ReadLegalFile(notice).TrimEnd() + Environment.NewLine + Environment.NewLine + body;
                     break;
                 case "thirdParty":
-                    title = "Üçüncü Taraf Lisansları";
-                    body = "Lisansını görüntülemek istediğiniz aracı seçin.";
+                    title = AvmLanguage.Text("Üçüncü Taraf Lisansları", "Third-Party Licenses");
+                    body = AvmLanguage.Text("Lisansını görüntülemek istediğiniz aracı seçin.", "Select a tool to view its license.");
                     break;
                 default:
                     return;
@@ -188,7 +188,7 @@ namespace avmsoftware
                     };
                     button.Click += (_, _) =>
                     {
-                        heading.Text = tool + " Lisansları";
+                        heading.Text = tool + AvmLanguage.Text(" Lisansları", " Licenses");
                         text.Text = ReadToolLicenses(tool);
                         text.ScrollToHome();
                     };
@@ -207,7 +207,7 @@ namespace avmsoftware
         {
             string directory = Path.Combine(AppContext.BaseDirectory, "THIRD_PARTY_LICENSES");
             if (!Directory.Exists(directory))
-                return "Üçüncü taraf lisans dosyaları kurulum klasöründe bulunamadı.";
+                return AvmLanguage.Text("Üçüncü taraf lisans dosyaları kurulum klasöründe bulunamadı.", "Third-party licenses were not found in the installation folder.");
 
             var documents = Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
                 .Select(path => (Path: path, Relative: Path.GetRelativePath(directory, path)))
@@ -218,15 +218,15 @@ namespace avmsoftware
                 .Select(file => Path.GetFileName(file.Path) + Environment.NewLine + Environment.NewLine + ReadLegalFile(file.Path))
                 .ToArray();
             return documents.Length == 0
-                ? tool + " için lisans dosyası bulunamadı."
+                ? tool + AvmLanguage.Text(" için lisans dosyası bulunamadı.", " license file not found.")
                 : string.Join(Environment.NewLine + Environment.NewLine, documents);
         }
 
         private static string ReadLegalFile(string path)
         {
             try { return File.ReadAllText(path); }
-            catch (IOException) { return "Bu lisans dosyası okunamadı."; }
-            catch (UnauthorizedAccessException) { return "Bu lisans dosyası okunamadı."; }
+            catch (IOException) { return AvmLanguage.Text("Bu lisans dosyası okunamadı.", "Could not read this license file."); }
+            catch (UnauthorizedAccessException) { return AvmLanguage.Text("Bu lisans dosyası okunamadı.", "Could not read this license file."); }
         }
 
         private void Language_Click(object sender, RoutedEventArgs e)

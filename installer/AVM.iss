@@ -8,7 +8,7 @@ AppName=Advanced Video Manager (AVM)
 AppVersion={#AvmVersion}
 AppPublisher=M.Akif Kızılcık
 DefaultDirName={localappdata}\Programs\AVM
-UsePreviousAppDir=no
+UsePreviousAppDir=yes
 DisableDirPage=no
 DefaultGroupName=Advanced Video Manager (AVM)
 PrivilegesRequired=lowest
@@ -16,7 +16,12 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ShowLanguageDialog=yes
 OutputDir=..\dist
+#ifdef BundleTools
+OutputBaseFilename=AVM-Offline-x64-v{#AvmVersion}
+#else
 OutputBaseFilename=AVM-Setup-x64
+#endif
+VersionInfoVersion={#AvmVersion}.0
 SetupIconFile=..\avmsoftware\Assets\images\AVM.ico
 Compression=lzma2/fast
 SolidCompression=yes
@@ -27,6 +32,17 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Files]
 Source: "{#AvmPublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+#ifdef BundleTools
+Source: "..\avmsoftware\Tools\ffmpeg.exe"; DestDir: "{app}\Tools"; Flags: ignoreversion
+Source: "..\avmsoftware\Tools\ffprobe.exe"; DestDir: "{app}\Tools"; Flags: ignoreversion
+Source: "..\avmsoftware\Tools\yt-dlp.exe"; DestDir: "{app}\Tools"; Flags: ignoreversion
+Source: "..\avmsoftware\Tools\deno.exe"; DestDir: "{app}\Tools"; Flags: ignoreversion
+
+#endif
+
+[InstallDelete]
+Type: files; Name: "{app}\avmsoftware.pdb"
 
 [Registry]
 Root: HKCU; Subkey: "Software\AVM"; ValueType: string; ValueName: "Language"; ValueData: "{language}"; Check: ShouldSaveLanguage
@@ -53,7 +69,7 @@ end;
 
 function ShouldSaveLanguage: Boolean;
 begin
-  Result := (not IsAvmUpdate) or (not RegValueExists(HKCU, 'Software\AVM', 'Language'));
+  Result := not RegValueExists(HKCU, 'Software\AVM', 'Language');
 end;
 
 function InitializeSetup: Boolean;
@@ -78,5 +94,3 @@ begin
     CloseHandle(ProcessHandle);
   end;
 end;
-
-

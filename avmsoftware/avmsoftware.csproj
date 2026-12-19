@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <Version>1.0.1</Version>
     <AvmUpdateRepository Condition="'$(AvmUpdateRepository)' == ''">akifk27/advanced-video-manager</AvmUpdateRepository>
     <ApplicationIcon>Assets\images\AVM.ico</ApplicationIcon>
   </PropertyGroup>
@@ -54,5 +55,3 @@
     <AssemblyMetadata Include="AvmUpdateRepository" Value="$(AvmUpdateRepository)" />
   </ItemGroup>
 </Project>
-
-
